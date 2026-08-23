@@ -60,7 +60,7 @@ type Server struct {
 	codexLiveHandler *codexlive.Handler
 	museCodeHandler  *musecode.Handler
 	tunnelHub        *wstunnel.Hub
-	transcriptionHandler *codexTranscriptionHandler
+	transcriptionHandler *transcriptionHandler
 
 	// cfg holds the current server configuration.
 	cfgMu sync.RWMutex
