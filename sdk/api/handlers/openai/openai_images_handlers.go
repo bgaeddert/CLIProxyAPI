@@ -347,7 +347,7 @@ func isOpenAICompatImagesModel(model string) bool {
 	}
 	for _, cand := range candidates {
 		for _, provider := range modelRegistry.GetModelProviders(cand) {
-			if info := modelRegistry.GetModelInfo(cand, provider); info != nil && info.Type == registry.OpenAIImageModelType {
+			if info := modelRegistry.GetModelInfo(cand, provider); registry.ModelSupportsImageEndpoints(info) {
 				return true
 			}
 		}
