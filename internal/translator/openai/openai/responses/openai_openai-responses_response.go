@@ -20,6 +20,7 @@ type oaiToResponsesStateReasoning struct {
 	OutputIndex   int
 }
 type oaiToResponsesStateMessage struct {
+	Annotations []byte
 	MessageID   string
 	Status      string
 	Text        string
@@ -62,6 +63,7 @@ type oaiToResponsesState struct {
 	FuncItemStatus        map[string]string
 	MsgOutputIx           map[int]int
 	NextOutputIx          int
+	MsgAnnotations        map[int][][]byte
 	// message item state per output index
 	MsgItemAdded    map[int]bool // whether response.output_item.added emitted for message
 	MsgContentAdded map[int]bool // whether response.content_part.added emitted for message
@@ -84,6 +86,30 @@ type oaiToResponsesState struct {
 	TotalTokens      int64
 	ReasoningTokens  int64
 	UsageSeen        bool
+	UsageRaw         []byte
+}
+
+func appendRawAnnotations(existing [][]byte, annotations ojson.Result) [][]byte {
+	if !annotations.Exists() {
+		return existing
+	}
+	if annotations.IsArray() {
+		annotations.ForEach(func(_, annotation ojson.Result) bool {
+			if annotation.Exists() {
+				existing = append(existing, []byte(annotation.Raw))
+			}
+			return true
+		})
+		return existing
+	}
+	return append(existing, []byte(annotations.Raw))
+}
+
+func joinRawAnnotations(annotations [][]byte) []byte {
+	if len(annotations) == 0 {
+		return nil
+	}
+	return translatorcommon.JoinRawArray(annotations)
 }
 
 // responseIDCounter provides a process-wide unique counter for synthesized response identifiers.
@@ -358,6 +384,9 @@ func buildResponsesCompletedEvent(st *oaiToResponsesState, nextSeq func() int) [
 		_ = itemDoc.Set("id", m.MessageID)
 		_ = itemDoc.Set("status", status)
 		_ = itemDoc.Set("content.0.text", m.Text)
+		if len(m.Annotations) > 0 {
+			_ = itemDoc.SetRawBytes("content.0.annotations", m.Annotations)
+		}
 		outputItems = append(outputItems, completedOutputItem{index: m.OutputIndex, raw: itemDoc.Bytes()})
 	}
 	if len(st.MsgItemAdded) > 0 {
@@ -378,6 +407,9 @@ func buildResponsesCompletedEvent(st *oaiToResponsesState, nextSeq func() int) [
 			_ = itemDoc.Set("id", msgID)
 			_ = itemDoc.Set("status", itemMsgStatus)
 			_ = itemDoc.Set("content.0.text", txt)
+			if annotations := joinRawAnnotations(st.MsgAnnotations[i]); len(annotations) > 0 {
+				_ = itemDoc.SetRawBytes("content.0.annotations", annotations)
+			}
 			outputItems = append(outputItems, completedOutputItem{index: st.MsgOutputIx[i], raw: itemDoc.Bytes()})
 		}
 	}
@@ -445,6 +477,9 @@ func buildResponsesCompletedEvent(st *oaiToResponsesState, nextSeq func() int) [
 	if len(outputs) > 0 {
 		_ = completedDoc.SetRawBytes("response.output", translatorcommon.JoinRawArray(outputs))
 	}
+	if len(st.UsageRaw) > 0 {
+		_ = completedDoc.SetRawBytes("response.usage", st.UsageRaw)
+	}
 	if st.UsageSeen {
 		_ = completedDoc.Set("response.usage.input_tokens", st.PromptTokens)
 		_ = completedDoc.Set("response.usage.input_tokens_details.cached_tokens", st.CachedTokens)
@@ -505,6 +540,7 @@ func ConvertOpenAIChatCompletionsResponseToOpenAIResponses(ctx context.Context, 
 			FuncArgsDone:       make(map[string]bool),
 			FuncItemDone:       make(map[string]bool),
 			Reasonings:         make([]oaiToResponsesStateReasoning, 0),
+			MsgAnnotations:  make(map[int][][]byte),
 		}
 	}
 	st := (*param).(*oaiToResponsesState)
@@ -542,35 +578,6 @@ func ConvertOpenAIChatCompletionsResponseToOpenAIResponses(ctx context.Context, 
 		}
 		if !root.Get("choices").Exists() || !root.Get("choices").IsArray() {
 			return [][]byte{}
-		}
-	}
-
-	if usage := root.Get("usage"); usage.Exists() {
-		if v := usage.Get("prompt_tokens"); v.Exists() {
-			st.PromptTokens = v.Int()
-			st.UsageSeen = true
-		}
-		if v := usage.Get("prompt_tokens_details.cached_tokens"); v.Exists() {
-			st.CachedTokens = v.Int()
-			st.UsageSeen = true
-		}
-		if v := usage.Get("completion_tokens"); v.Exists() {
-			st.CompletionTokens = v.Int()
-			st.UsageSeen = true
-		} else if v := usage.Get("output_tokens"); v.Exists() {
-			st.CompletionTokens = v.Int()
-			st.UsageSeen = true
-		}
-		if v := usage.Get("output_tokens_details.reasoning_tokens"); v.Exists() {
-			st.ReasoningTokens = v.Int()
-			st.UsageSeen = true
-		} else if v := usage.Get("completion_tokens_details.reasoning_tokens"); v.Exists() {
-			st.ReasoningTokens = v.Int()
-			st.UsageSeen = true
-		}
-		if v := usage.Get("total_tokens"); v.Exists() {
-			st.TotalTokens = v.Int()
-			st.UsageSeen = true
 		}
 	}
 
@@ -711,6 +718,7 @@ func ConvertOpenAIChatCompletionsResponseToOpenAIResponses(ctx context.Context, 
 		st.MsgCurrentID = make(map[int]string)
 		st.MsgSegCount = make(map[int]int)
 		st.Messages = st.Messages[:0]
+		st.MsgAnnotations = make(map[int][][]byte)
 		st.ReasoningBuf.Reset()
 		st.Reasonings = st.Reasonings[:0]
 		st.ReasoningID = ""
@@ -744,6 +752,7 @@ func ConvertOpenAIChatCompletionsResponseToOpenAIResponses(ctx context.Context, 
 		st.ReasoningTokens = 0
 		st.FinishReason = ""
 		st.UsageSeen = false
+		st.UsageRaw = nil
 		st.CompletedEmitted = false
 		st.CompletionPending = false
 		// response.created
@@ -769,6 +778,38 @@ func ConvertOpenAIChatCompletionsResponseToOpenAIResponses(ctx context.Context, 
 		}
 		out = append(out, emitRespEvent("response.in_progress", inprogDoc.Bytes()))
 		st.Started = true
+	}
+
+	if usage := root.Get("usage"); usage.Exists() {
+		if usage.IsObject() {
+			st.UsageRaw = append(st.UsageRaw[:0], []byte(usage.Raw)...)
+		}
+		if v := usage.Get("prompt_tokens"); v.Exists() {
+			st.PromptTokens = v.Int()
+			st.UsageSeen = true
+		}
+		if v := usage.Get("prompt_tokens_details.cached_tokens"); v.Exists() {
+			st.CachedTokens = v.Int()
+			st.UsageSeen = true
+		}
+		if v := usage.Get("completion_tokens"); v.Exists() {
+			st.CompletionTokens = v.Int()
+			st.UsageSeen = true
+		} else if v := usage.Get("output_tokens"); v.Exists() {
+			st.CompletionTokens = v.Int()
+			st.UsageSeen = true
+		}
+		if v := usage.Get("output_tokens_details.reasoning_tokens"); v.Exists() {
+			st.ReasoningTokens = v.Int()
+			st.UsageSeen = true
+		} else if v := usage.Get("completion_tokens_details.reasoning_tokens"); v.Exists() {
+			st.ReasoningTokens = v.Int()
+			st.UsageSeen = true
+		}
+		if v := usage.Get("total_tokens"); v.Exists() {
+			st.TotalTokens = v.Int()
+			st.UsageSeen = true
+		}
 	}
 
 	stopReasoning := func(text string) {
@@ -823,6 +864,9 @@ func ConvertOpenAIChatCompletionsResponseToOpenAIResponses(ctx context.Context, 
 		_ = partDoneDoc.Set("output_index", msgOutputIndex)
 		_ = partDoneDoc.Set("content_index", 0)
 		_ = partDoneDoc.Set("part.text", fullText)
+		if annotations := joinRawAnnotations(st.MsgAnnotations[idx]); len(annotations) > 0 {
+			_ = partDoneDoc.SetRawBytes("part.annotations", annotations)
+		}
 		out = append(out, emitRespEvent("response.content_part.done", partDoneDoc.Bytes()))
 
 		msgStatus := "completed"
@@ -835,10 +879,14 @@ func ConvertOpenAIChatCompletionsResponseToOpenAIResponses(ctx context.Context, 
 		_ = itemDoneDoc.Set("item.id", msgID)
 		_ = itemDoneDoc.Set("item.status", msgStatus)
 		_ = itemDoneDoc.Set("item.content.0.text", fullText)
+		if annotations := joinRawAnnotations(st.MsgAnnotations[idx]); len(annotations) > 0 {
+			_ = itemDoneDoc.SetRawBytes("item.content.0.annotations", annotations)
+		}
 		out = append(out, emitRespEvent("response.output_item.done", itemDoneDoc.Bytes()))
 
 		st.Messages = append(st.Messages, oaiToResponsesStateMessage{
 			MessageID:   msgID,
+			Annotations: joinRawAnnotations(st.MsgAnnotations[idx]),
 			Status:      msgStatus,
 			Text:        fullText,
 			OutputIndex: msgOutputIndex,
@@ -848,6 +896,7 @@ func ConvertOpenAIChatCompletionsResponseToOpenAIResponses(ctx context.Context, 
 		delete(st.MsgItemDone, idx)
 		delete(st.MsgOutputIx, idx)
 		delete(st.MsgTextBuf, idx)
+		delete(st.MsgAnnotations, idx)
 		delete(st.MsgCurrentID, idx)
 	}
 
@@ -1180,6 +1229,11 @@ func ConvertOpenAIChatCompletionsResponseToOpenAIResponses(ctx context.Context, 
 			idx := int(choice.Get("index").Int())
 			delta := choice.Get("delta")
 			if delta.Exists() {
+				for _, path := range []string{"annotations", "content.0.annotations"} {
+					if annotations := delta.Get(path); annotations.Exists() {
+						st.MsgAnnotations[idx] = appendRawAnnotations(st.MsgAnnotations[idx], annotations)
+					}
+				}
 				// reasoning_content / reasoning / reasoning_details
 				for _, reasoningText := range collectOpenAIObjectReasoningTexts(delta) {
 					emitReasoningDelta(idx, reasoningText)
@@ -1250,6 +1304,9 @@ func ConvertOpenAIChatCompletionsResponseToOpenAIResponses(ctx context.Context, 
 						return st.ToolInputError() == nil
 					})
 				}
+			}
+			if annotations := choice.Get("message.annotations"); annotations.Exists() {
+				st.MsgAnnotations[idx] = appendRawAnnotations(st.MsgAnnotations[idx], annotations)
 			}
 
 			if st.ToolInputError() != nil {
@@ -1448,6 +1505,9 @@ func ConvertOpenAIChatCompletionsResponseToOpenAIResponsesNonStream(ctx context.
 				_ = itemDoc.Set("id", fmt.Sprintf("msg_%s_%d", id, choiceIdx))
 				_ = itemDoc.Set("status", itemStatus)
 				_ = itemDoc.Set("content.0.text", textContent)
+				if annotations := msg.Get("annotations"); annotations.IsArray() {
+					_ = itemDoc.SetRawBytes("content.0.annotations", []byte(annotations.Raw))
+				}
 				outputItems = append(outputItems, itemDoc.Bytes())
 			}
 
@@ -1522,25 +1582,28 @@ func ConvertOpenAIChatCompletionsResponseToOpenAIResponsesNonStream(ctx context.
 	}
 
 	// usage mapping
-	if usage := root.Get("usage"); usage.Exists() {
-		// Map common tokens
-		if usage.Get("prompt_tokens").Exists() || usage.Get("completion_tokens").Exists() || usage.Get("total_tokens").Exists() {
-			_ = respDoc.Set("usage.input_tokens", usage.Get("prompt_tokens").Int())
-			if d := usage.Get("prompt_tokens_details.cached_tokens"); d.Exists() {
-				_ = respDoc.Set("usage.input_tokens_details.cached_tokens", d.Int())
-			}
-			_ = respDoc.Set("usage.output_tokens", usage.Get("completion_tokens").Int())
-			// Chat Completions upstreams report reasoning under completion_tokens_details;
-			// Responses-native upstreams report it under output_tokens_details. Accept both.
-			if d := usage.Get("output_tokens_details.reasoning_tokens"); d.Exists() {
-				_ = respDoc.Set("usage.output_tokens_details.reasoning_tokens", d.Int())
-			} else if d := usage.Get("completion_tokens_details.reasoning_tokens"); d.Exists() {
-				_ = respDoc.Set("usage.output_tokens_details.reasoning_tokens", d.Int())
-			}
-			_ = respDoc.Set("usage.total_tokens", usage.Get("total_tokens").Int())
-		} else {
-			// Fallback to raw usage object if structure differs
-			_ = respDoc.Set("usage", usage.Value())
+	if usage := root.Get("usage"); usage.Exists() && usage.IsObject() {
+		// Start with the provider's complete usage object so extensions such as
+		// OpenRouter server-tool and cost metadata survive normalization.
+		_ = respDoc.SetRawBytes("usage", []byte(usage.Raw))
+		if v := usage.Get("prompt_tokens"); v.Exists() {
+			_ = respDoc.Set("usage.input_tokens", v.Int())
+		}
+		if d := usage.Get("prompt_tokens_details.cached_tokens"); d.Exists() {
+			_ = respDoc.Set("usage.input_tokens_details.cached_tokens", d.Int())
+		}
+		if v := usage.Get("completion_tokens"); v.Exists() {
+			_ = respDoc.Set("usage.output_tokens", v.Int())
+		} else if v := usage.Get("output_tokens"); v.Exists() {
+			_ = respDoc.Set("usage.output_tokens", v.Int())
+		}
+		if d := usage.Get("output_tokens_details.reasoning_tokens"); d.Exists() {
+			_ = respDoc.Set("usage.output_tokens_details.reasoning_tokens", d.Int())
+		} else if d := usage.Get("completion_tokens_details.reasoning_tokens"); d.Exists() {
+			_ = respDoc.Set("usage.output_tokens_details.reasoning_tokens", d.Int())
+		}
+		if v := usage.Get("total_tokens"); v.Exists() {
+			_ = respDoc.Set("usage.total_tokens", v.Int())
 		}
 	}
 
