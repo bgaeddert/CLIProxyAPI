@@ -110,7 +110,10 @@ func (e *OpenAICompatExecutor) Execute(ctx context.Context, auth *cliproxyauth.A
 	}
 	ctx = helps.EnsureSessionContext(ctx, opts, req.Payload)
 	if endpointPath := openAICompatTranscriptionEndpointPath(opts); endpointPath != "" {
-		return e.executeTranscription(ctx, auth, req, opts, endpointPath)
+		return e.executeNativeRequest(ctx, auth, req, opts, endpointPath)
+	}
+	if opts.SourceFormat.String() == "openrouter-decisions" && e.Identifier() == util.OpenAICompatibleProviderKey("OpenRouter") {
+		return e.executeNativeRequest(ctx, auth, req, opts, "/decisions")
 	}
 	if endpointPath := openAICompatImageEndpointPath(opts); endpointPath != "" {
 		return e.executeImages(ctx, auth, req, opts, endpointPath)
@@ -369,7 +372,7 @@ func (e *OpenAICompatExecutor) executeImages(ctx context.Context, auth *cliproxy
 	return resp, nil
 }
 
-func (e *OpenAICompatExecutor) executeTranscription(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, endpointPath string) (resp cliproxyexecutor.Response, err error) {
+func (e *OpenAICompatExecutor) executeNativeRequest(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, endpointPath string) (resp cliproxyexecutor.Response, err error) {
 	baseModel := thinking.ParseSuffix(req.Model).ModelName
 
 	reporter := helps.NewExecutorUsageReporter(ctx, e, baseModel, auth)
@@ -381,13 +384,23 @@ func (e *OpenAICompatExecutor) executeTranscription(ctx context.Context, auth *c
 		return resp, err
 	}
 
-	payload, contentType, errPrepare := prepareOpenAICompatMultipartPayload(req.Payload, baseModel, opts.Headers.Get("Content-Type"), false)
-	if errPrepare != nil {
-		err = errPrepare
-		return resp, err
-	}
-	if contentType == "" {
-		contentType = "application/json"
+	var payload []byte
+	contentType := "application/json"
+	if endpointPath == "/decisions" {
+		baseModel = strings.TrimPrefix(baseModel, "openrouter/")
+		doc := ojson.NewDoc(req.Payload)
+		helps.SetStringIfDifferentDoc(doc, "model", baseModel)
+		helps.ApplyPayloadConfigWithRequestDoc(e.cfg, baseModel, "openai", opts.SourceFormat.String(), "", doc,
+			opts.OriginalRequest, helps.PayloadRequestedModel(opts, req.Model), helps.PayloadRequestPath(opts), opts.Headers)
+		payload = doc.Bytes()
+	} else {
+		payload, contentType, err = prepareOpenAICompatMultipartPayload(req.Payload, baseModel, opts.Headers.Get("Content-Type"), false)
+		if err != nil {
+			return resp, err
+		}
+		if contentType == "" {
+			contentType = "application/json"
+		}
 	}
 
 	url := strings.TrimSuffix(baseURL, "/") + endpointPath

@@ -18,6 +18,11 @@ func (h *OpenAIAPIHandler) Decisions(c *gin.Context) {
 		c.JSON(clienterror.HTTPStatusFromErrorOr(err, http.StatusBadRequest), handlers.ErrorResponse{Error: handlers.ErrorDetail{Message: err.Error(), Type: "invalid_request_error"}})
 		return
 	}
+	h.DecisionsWithBody(c, raw)
+}
+
+// DecisionsWithBody handles an already decoded request on a shared Decisions route.
+func (h *OpenAIAPIHandler) DecisionsWithBody(c *gin.Context, raw []byte) {
 	root := ojson.ParseBytes(raw)
 	model, input, questions, stream := root.Get("model"), root.Get("input"), root.Get("questions"), root.Get("stream")
 	var message string
