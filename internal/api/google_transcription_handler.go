@@ -2,8 +2,6 @@ package api
 
 import (
 	"bytes"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,9 +9,12 @@ import (
 	"mime/multipart"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/MoeForge/moego/base64"
+	"github.com/MoeForge/moego/json"
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
@@ -182,6 +183,15 @@ func (h *antigravityTranscriptionHandler) parseRequest(c *gin.Context) (antigrav
 
 	clientModel := strings.ToLower(strings.TrimSpace(c.PostForm("model")))
 	upstreamModel, ok := supportedAntigravityTranscriptionModels[clientModel]
+	// Newer Antigravity catalogs can expose Flash without the agent alias.
+	// Preserve explicit model requests and keep aliases on the same provider.
+	if clientModel == "gemini-transcribe" || clientModel == "google-transcribe" {
+		reg := registry.GetGlobalRegistry()
+		if !slices.Contains(reg.GetModelProviders(upstreamModel), "antigravity") &&
+			slices.Contains(reg.GetModelProviders("gemini-3-flash"), "antigravity") {
+			upstreamModel = "gemini-3-flash"
+		}
+	}
 	if !ok {
 		return antigravityTranscriptionRequest{}, fmt.Errorf("unsupported Google transcription model %q", clientModel)
 	}

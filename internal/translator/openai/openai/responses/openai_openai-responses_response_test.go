@@ -645,7 +645,7 @@ func TestConvertOpenAIChatCompletionsResponseToOpenAIResponsesNonStream_Preserve
 func TestConvertOpenAIChatCompletionsResponseToOpenAIResponses_PreservesStreamingProviderMetadata(t *testing.T) {
 	request := []byte(`{"model":"openai/gpt-5.6-luna","tools":[{"type":"openrouter:web_search"}]}`)
 	chunks := []string{
-		`data: {"id":"chatcmpl_openrouter_stream","object":"chat.completion.chunk","created":1773896263,"model":"openai/gpt-5.6-luna","choices":[{"index":0,"delta":{"role":"assistant","content":"Grounded answer."},"finish_reason":"stop"}]}`,
+		`data: {"id":"chatcmpl_openrouter_stream","object":"chat.completion.chunk","created":1773896263,"model":"openai/gpt-5.6-luna","choices":[{"index":0,"delta":{"role":"assistant","content":"Grounded answer.","annotations":[{"type":"url_citation","url":"https://example.com/stream"}]},"finish_reason":"stop"}]}`,
 		`data: {"id":"chatcmpl_openrouter_stream","object":"chat.completion.chunk","created":1773896263,"model":"openai/gpt-5.6-luna","choices":[],"usage":{"prompt_tokens":11,"completion_tokens":7,"total_tokens":18,"cost":0.007,"server_tool_use_details":{"web_search_requests":1}}}`,
 		`data: [DONE]`,
 	}
@@ -663,6 +663,9 @@ func TestConvertOpenAIChatCompletionsResponseToOpenAIResponses_PreservesStreamin
 
 	if !completed.Exists() {
 		t.Fatal("expected response.completed event")
+	}
+	if got := completed.Get("response.output.0.content.0.annotations.0.url").String(); got != "https://example.com/stream" {
+		t.Fatalf("completed message lost streamed citation: %q", got)
 	}
 	if got := completed.Get("response.usage.server_tool_use_details.web_search_requests").Int(); got != 1 {
 		t.Fatalf("streaming server tool usage details were dropped; completed=%s", completed.Raw)

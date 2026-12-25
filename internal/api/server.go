@@ -56,10 +56,10 @@ type Server struct {
 	muxHTTPListener *muxListener
 
 	// handlers contains the API handlers for processing requests.
-	handlers         *handlers.BaseAPIHandler
-	codexLiveHandler *codexlive.Handler
-	museCodeHandler  *musecode.Handler
-	tunnelHub        *wstunnel.Hub
+	handlers             *handlers.BaseAPIHandler
+	codexLiveHandler     *codexlive.Handler
+	museCodeHandler      *musecode.Handler
+	tunnelHub            *wstunnel.Hub
 	transcriptionHandler *transcriptionHandler
 
 	// cfg holds the current server configuration.

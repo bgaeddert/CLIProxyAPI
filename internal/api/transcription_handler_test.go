@@ -3,8 +3,6 @@ package api
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -14,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/MoeForge/moego/base64"
+	"github.com/MoeForge/moego/json"
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
@@ -518,6 +518,17 @@ func TestCodexTranscriptionRefreshesOAuthAfterUnauthorized(t *testing.T) {
 	}
 	if calls.Load() != 2 || executor.refreshCalls.Load() != 1 {
 		t.Fatalf("upstream calls = %d, refresh calls = %d, want 2 and 1", calls.Load(), executor.refreshCalls.Load())
+	}
+}
+
+func TestAntigravityTranscriptionAliasesWithoutAgent(t *testing.T) {
+	handler, executor := newAntigravityTranscriptionTestHandler(t, []byte(`{"candidates":[{"content":{"parts":[{"text":"hello"}]}}]}`), nil)
+	registry.GetGlobalRegistry().RegisterClient("antigravity-oauth", "antigravity", []*registry.ModelInfo{{ID: "gemini-3-flash"}})
+	for _, name := range []string{"gemini-transcribe", "google-transcribe"} {
+		recorder := invokeAntigravityTranscriptionHandler(t, handler, transcriptionRequest(t, map[string]string{"model": name}, true))
+		if recorder.Code != http.StatusOK || executor.request.Model != "gemini-3-flash" {
+			t.Fatalf("%s: status %d, model %q", name, recorder.Code, executor.request.Model)
+		}
 	}
 }
 

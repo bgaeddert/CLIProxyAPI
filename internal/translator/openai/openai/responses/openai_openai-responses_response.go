@@ -540,7 +540,7 @@ func ConvertOpenAIChatCompletionsResponseToOpenAIResponses(ctx context.Context, 
 			FuncArgsDone:       make(map[string]bool),
 			FuncItemDone:       make(map[string]bool),
 			Reasonings:         make([]oaiToResponsesStateReasoning, 0),
-			MsgAnnotations:  make(map[int][][]byte),
+			MsgAnnotations:     make(map[int][][]byte),
 		}
 	}
 	st := (*param).(*oaiToResponsesState)
